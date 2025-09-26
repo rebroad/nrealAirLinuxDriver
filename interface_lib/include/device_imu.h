@@ -33,14 +33,7 @@
 #include <cstdint>
 #endif
 
-#define DEVICE_IMU_MSG_GET_CAL_DATA_LENGTH 0x14
-#define DEVICE_IMU_MSG_CAL_DATA_GET_NEXT_SEGMENT 0x15
-#define DEVICE_IMU_MSG_ALLOCATE_CAL_DATA_BUFFER 0x16
-#define DEVICE_IMU_MSG_WRITE_CAL_DATA_SEGMENT 0x17
-#define DEVICE_IMU_MSG_FREE_CAL_BUFFER 0x18
-#define DEVICE_IMU_MSG_START_IMU_DATA 0x19
-#define DEVICE_IMU_MSG_GET_STATIC_ID 0x1A
-#define DEVICE_IMU_MSG_UNKNOWN 0x1D
+#include "imu_protocol.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -174,6 +167,8 @@ struct device_imu_t {
 	
 	device_imu_event_callback callback;
 	device_imu_calibration_type* calibration;
+
+	const struct imu_protocol* protocol;
 };
 
 typedef struct device_imu_t device_imu_type;

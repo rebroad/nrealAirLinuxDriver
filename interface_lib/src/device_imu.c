@@ -34,6 +34,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <math.h>
 
 #include <Fusion/Fusion.h>
 #include <json-c/json.h>
@@ -43,6 +44,7 @@
 #include "crc32.h"
 #include "hid_ids.h"
 #include "endian_compat.h"
+#include "imu_protocol.h"
 
 #define GRAVITY_G (9.806f)
 
@@ -96,152 +98,15 @@ struct device_imu_calibration_t {
 	device_imu_camera_calibration_type cam;
 };
 
-static bool send_payload(device_imu_type* device, uint16_t size, const uint8_t* payload) {
-	int payload_size = size;
-	if (payload_size > device->max_payload_size) {
-		payload_size = device->max_payload_size;
-	}
-	
-	int transferred = hid_write(device->handle, payload, payload_size);
-	
-	if (transferred != payload_size) {
-		device_imu_error("Sending payload failed");
-		return false;
-	}
-	
-	return (transferred == size);
-}
-
-static bool recv_payload(device_imu_type* device, uint16_t size, uint8_t* payload) {
-	int payload_size = size;
-	if (payload_size > device->max_payload_size) {
-		payload_size = device->max_payload_size;
-	}
-	
-	int transferred = hid_read(device->handle, payload, payload_size);
-	
-	if (transferred >= payload_size) {
-		transferred = payload_size;
-	}
-
-	if (transferred == 0) {
-		return false;
-	}
-	
-	if (transferred != payload_size) {
-		device_imu_error("Receiving payload failed");
-		return false;
-	}
-	
-	return (transferred == size);
-}
-
-struct __attribute__((__packed__)) device_imu_payload_packet_t {
-	uint8_t head;
-	uint32_t checksum;
-	uint16_t length;
-	uint8_t msgid;
-	uint8_t data [512 - 8];
-};
-
-typedef struct device_imu_payload_packet_t device_imu_payload_packet_type;
-
-static bool send_payload_msg(device_imu_type* device, uint8_t msgid, uint16_t len, const uint8_t* data) {
-	static device_imu_payload_packet_type packet;
-	
-	const uint16_t packet_len = 3 + len;
-	const uint16_t payload_len = 5 + packet_len;
-	
-	packet.head = 0xAA;
-	packet.length = htole16(packet_len);
-	packet.msgid = msgid;
-	
-	memcpy(packet.data, data, len);
-	packet.checksum = htole32(
-		crc32_checksum(
-			(const uint8_t*) (&packet.length),
-			packet.length
-		)
-	);
-	
-	return send_payload(device, payload_len, (uint8_t*) (&packet));
-}
-
-static bool send_payload_msg_signal(device_imu_type* device, uint8_t msgid, uint8_t signal) {
-	return send_payload_msg(device, msgid, 1, &signal);
-}
-
-static bool recv_payload_msg(device_imu_type* device, uint8_t msgid, uint16_t len, uint8_t* data) {
-	static device_imu_payload_packet_type packet;
-	
-	packet.head = 0;
-	packet.length = 0;
-	packet.msgid = 0;
-	
-	const uint16_t packet_len = 3 + len;
-	const uint16_t payload_len = 5 + packet_len;
-	
-	do {
-		if (!recv_payload(device, payload_len, (uint8_t*) (&packet))) {
-			return false;
-		}
-	} while (packet.msgid != msgid);
-	
-	memcpy(data, packet.data, len);
-	return true;
-}
 
 static device_imu_error_type load_device_imu_calibration_data(device_imu_type* device, uint32_t* len, char** data) {
 	if (!device) {
 		return DEVICE_IMU_ERROR_NO_DEVICE;
 	}
 
-	if ((!len) || (!data)) {
-		return DEVICE_IMU_ERROR_NO_ALLOCATION;
-	}
-
-	if (!send_payload_msg(device, DEVICE_IMU_MSG_GET_CAL_DATA_LENGTH, 0, NULL)) {
-		device_imu_error("Failed sending payload to get calibration data length");
-		return DEVICE_IMU_ERROR_PAYLOAD_FAILED;
-	}
-
-	*len = 0;
-	if (!recv_payload_msg(device, DEVICE_IMU_MSG_GET_CAL_DATA_LENGTH, 4, (uint8_t*) len)) {
-		*data = NULL;
-		return DEVICE_IMU_ERROR_LOADING_FAILED;
-	}
-
-	const uint16_t max_packet_size = (device->max_payload_size - 8);
-	*data = malloc(*len + 1);
-
-	if (!(*data)) {
-		return DEVICE_IMU_ERROR_NO_ALLOCATION;
-	}
-	
-	uint32_t position = 0;
-	while (position < *len) {
-		const uint32_t remaining = (*len - position);
-
-		if (!send_payload_msg(device, DEVICE_IMU_MSG_CAL_DATA_GET_NEXT_SEGMENT, 0, NULL)) {
-			break;
-		}
-		
-		const uint16_t next = (remaining > max_packet_size? max_packet_size : remaining);
-		
-		if (!recv_payload_msg(device, DEVICE_IMU_MSG_CAL_DATA_GET_NEXT_SEGMENT, next, (uint8_t*) (*data) + position)) {
-			break;
-		}
-		
-		position += next;
-	}
-
-	if (position > *len) {
-		(*data)[*len] = '\0';
-	} else {
-		(*data)[position] = '\0';
-	}
-
-	return DEVICE_IMU_ERROR_NO_ERROR;
+	return device->protocol->load_calibration_json(device, len, data)
+		   ? DEVICE_IMU_ERROR_NO_ERROR
+		   : DEVICE_IMU_ERROR_LOADING_FAILED;
 }
 
 static FusionVector json_object_get_vector(struct json_object* obj) {
@@ -375,14 +240,10 @@ device_imu_error_type device_imu_open(device_imu_type* device, device_imu_event_
 
 	struct hid_device_info* it = info;
 	while (it) {
-		int interface_id = xreal_imu_interface_id(it->product_id);
-		if (interface_id != -1 && it->interface_number == interface_id) {
-#ifndef NDEBUG
-            printf("Found IMU device with product_id 0x%x on interface %d\n", it->product_id, interface_id);
-#endif
+		const imu_protocol* protocol = xreal_imu_protocol(it->product_id);
+		if (protocol && protocol->open(device, it)) {
 			device->product_id = it->product_id;
-			device->handle = hid_open_path(it->path);
-			device->max_payload_size = xreal_imu_max_payload_size(device->product_id);
+			device->protocol = protocol;
 			break;
 		}
 
@@ -391,26 +252,20 @@ device_imu_error_type device_imu_open(device_imu_type* device, device_imu_event_
 
 	hid_free_enumeration(info);
 	
-	if (!device->handle) {
+	if (!device->protocol) {
 		device_imu_error("No handle");
 		return DEVICE_IMU_ERROR_NO_HANDLE;
 	}
 
-	if ((!send_payload_msg_signal(device, DEVICE_IMU_MSG_START_IMU_DATA, 0x0)) ||
-        (!recv_payload_msg(device, DEVICE_IMU_MSG_START_IMU_DATA, 0, NULL))) {
+	if (!device->protocol->stop_stream(device)) {
 		device_imu_error("Failed sending payload to stop imu data stream");
 		return DEVICE_IMU_ERROR_PAYLOAD_FAILED;
 	}
 
 	device_imu_clear(device);
 	
-	if (!send_payload_msg(device, DEVICE_IMU_MSG_GET_STATIC_ID, 0, NULL)) {
-		device_imu_error("Failed sending payload to get static id");
-		return DEVICE_IMU_ERROR_PAYLOAD_FAILED;
-	}
-	
 	uint32_t static_id = 0;
-	if (recv_payload_msg(device, DEVICE_IMU_MSG_GET_STATIC_ID, 4, (uint8_t*) &static_id)) {
+	if (device->protocol->get_static_id(device, &static_id)) {
 		device->static_id = static_id;
 	} else {
 		device->static_id = 0x20220101;
@@ -486,8 +341,7 @@ device_imu_error_type device_imu_open(device_imu_type* device, device_imu_event_
 		free(calibration_data);
 	}
 
-	if ((!send_payload_msg_signal(device, DEVICE_IMU_MSG_START_IMU_DATA, 0x1)) ||
-		(!recv_payload_msg(device, DEVICE_IMU_MSG_START_IMU_DATA, 0, NULL))) {
+	if (!device->protocol->start_stream(device)) {
 		device_imu_error("Failed sending payload to start imu data stream");
 		return DEVICE_IMU_ERROR_PAYLOAD_FAILED;
 	}
@@ -651,8 +505,7 @@ device_imu_error_type device_imu_save_calibration(device_imu_type* device, const
 }
 
 device_imu_error_type device_imu_export_calibration(device_imu_type* device, const char *path) {
-	if ((!send_payload_msg_signal(device, DEVICE_IMU_MSG_START_IMU_DATA, 0x0)) ||
-        (!recv_payload_msg(device, DEVICE_IMU_MSG_START_IMU_DATA, 0, NULL))) {
+	if (!device->protocol->stop_stream(device)) {
 		device_imu_error("Failed sending payload to stop imu data stream");
 		return DEVICE_IMU_ERROR_PAYLOAD_FAILED;
 	}
@@ -695,9 +548,8 @@ free_data:
 
 	device_imu_clear(device);
 
-	if ((!send_payload_msg_signal(device, DEVICE_IMU_MSG_START_IMU_DATA, 0x1)) ||
-      	(!recv_payload_msg(device, DEVICE_IMU_MSG_START_IMU_DATA, 0, NULL))) {
-		device_imu_error("Failed sending payload to stop imu data stream");
+	if (!device->protocol->start_stream(device)) {
+		device_imu_error("Failed sending payload to start imu data stream");
 		result = DEVICE_IMU_ERROR_PAYLOAD_FAILED;
 	}
 
@@ -944,7 +796,7 @@ device_imu_error_type device_imu_calibrate(device_imu_type* device, uint32_t ite
 		return DEVICE_IMU_ERROR_NO_DEVICE;
 	}
 
-	if (!device->handle) {
+	if (!device->protocol) {
 		device_imu_error("No handle");
 		return DEVICE_IMU_ERROR_NO_HANDLE;
 	}
@@ -974,38 +826,26 @@ device_imu_error_type device_imu_calibrate(device_imu_type* device, uint32_t ite
 
 	FusionVector prev_accel;
 	while (iterations > 0) {
-		memset(&packet, 0, sizeof(device_imu_packet_type));
-		
-		transferred = hid_read(
-			device->handle, 
-			(uint8_t*) &packet, 
-			sizeof(device_imu_packet_type)
-		);
-
-		if (transferred == -1) {
-			device_imu_error("Device may be unplugged");
-			return DEVICE_IMU_ERROR_UNPLUGGED;
-		}
-
-		if (transferred == 0) {
-			continue;
-		}
-
-		if (sizeof(device_imu_packet_type) != transferred) {
-			device_imu_error("Unexpected packet size");
-			return DEVICE_IMU_ERROR_UNEXPECTED;
-		}
-		
-		if ((packet.signature[0] != 0x01) || (packet.signature[1] != 0x02)) {
-			continue;
-		}
-		
 		FusionVector gyroscope;
 		FusionVector accelerometer;
 		FusionVector magnetometer;
-		
-		readIMU_from_packet(&packet, &gyroscope, &accelerometer, &magnetometer);
-		
+
+		imu_sample s = {0};
+		int n = device->protocol->next_sample(device, &s, -1);
+		if (n < 0) {
+			device_imu_error("Device may be unplugged");
+			return DEVICE_IMU_ERROR_UNPLUGGED;
+		}
+		if (n == 0) {
+			continue; // timeout, try again
+		}
+		if (s.flags & 1u) {
+			continue; // init frame; ignore for calibration
+		}
+		gyroscope.axis.x = s.gx; gyroscope.axis.y = s.gy; gyroscope.axis.z = s.gz;
+		accelerometer.axis.x = s.ax; accelerometer.axis.y = s.ay; accelerometer.axis.z = s.az;
+		magnetometer.axis.x = s.mx; magnetometer.axis.y = s.my; magnetometer.axis.z = s.mz;
+
 		pre_biased_coordinate_system(&gyroscope);
 		pre_biased_coordinate_system(&accelerometer);
 		pre_biased_coordinate_system(&magnetometer);
@@ -1016,6 +856,7 @@ device_imu_error_type device_imu_calibrate(device_imu_type* device, uint32_t ite
 		} else {
 			cal_gyroscope = gyroscope;
 			cal_accelerometer = FUSION_VECTOR_ZERO;
+			initialized = true;
 		}
 
 		prev_accel = accelerometer;
@@ -1065,67 +906,42 @@ device_imu_error_type device_imu_read(device_imu_type* device, int timeout) {
 		return DEVICE_IMU_ERROR_NO_DEVICE;
 	}
 
-	if (!device->handle) {
+	if (!device->protocol) {
 		device_imu_error("No handle");
 		return DEVICE_IMU_ERROR_NO_HANDLE;
 	}
-	
-	if (sizeof(device_imu_packet_type) > device->max_payload_size) {
-		device_imu_error("Not proper size");
-		return DEVICE_IMU_ERROR_WRONG_SIZE;
-	}
-	
-	device_imu_packet_type packet;
-	memset(&packet, 0, sizeof(device_imu_packet_type));
-	
-	int transferred = hid_read_timeout(
-		device->handle, 
-		(uint8_t*) &packet, 
-		sizeof(device_imu_packet_type),
-		timeout
-	);
-
-	if (transferred == -1) {
+    
+	imu_sample s = {0};
+	int n = device->protocol->next_sample(device, &s, timeout);
+	if (n < 0) {
 		device_imu_error("Device may be unplugged");
 		return DEVICE_IMU_ERROR_UNPLUGGED;
 	}
-	
-	if (transferred == 0) {
+	if (n == 0) {
 		return DEVICE_IMU_ERROR_NO_ERROR;
 	}
-	
-	if (sizeof(device_imu_packet_type) != transferred) {
-		device_imu_error("Unexpected packet size");
-		return DEVICE_IMU_ERROR_UNEXPECTED;
-	}
-	
-	const uint64_t timestamp = le64toh(packet.timestamp);
-	
-	if ((packet.signature[0] == 0xaa) && (packet.signature[1] == 0x53)) {
-		device_imu_callback(device, timestamp, DEVICE_IMU_EVENT_INIT);
+
+	// Handle init frames
+	if (s.flags & 1u) {
+		device_imu_callback(device, s.timestamp_ns, DEVICE_IMU_EVENT_INIT);
 		return DEVICE_IMU_ERROR_NO_ERROR;
 	}
-	
-	if ((packet.signature[0] != 0x01) || (packet.signature[1] != 0x02)) {
-		device_imu_error("Not matching signature");
-		return DEVICE_IMU_ERROR_WRONG_SIGNATURE;
-	}
-	
-	const uint64_t delta = timestamp - device->last_timestamp;
-	const float deltaTime = (float) ((double) delta / 1e9);
-	
-	device->last_timestamp = timestamp;
-	
-	int16_t temperature = pack16bit_signed(packet.temperature);
-	
-	// According to the ICM-42688-P datasheet: (offset: 25 °C, sensitivity: 132.48 LSB/°C)
-	device->temperature = ((float) temperature) / 132.48f + 25.0f;
-	
+
+	const uint64_t delta_ns = s.timestamp_ns - device->last_timestamp;
+	const float deltaTime = (float)((double)delta_ns / 1e9);
+	device->last_timestamp = s.timestamp_ns;
+
 	FusionVector gyroscope;
 	FusionVector accelerometer;
 	FusionVector magnetometer;
-	
-	readIMU_from_packet(&packet, &gyroscope, &accelerometer, &magnetometer);
+	gyroscope.axis.x = s.gx; gyroscope.axis.y = s.gy; gyroscope.axis.z = s.gz;
+	accelerometer.axis.x = s.ax; accelerometer.axis.y = s.ay; accelerometer.axis.z = s.az;
+	magnetometer.axis.x = s.mx; magnetometer.axis.y = s.my; magnetometer.axis.z = s.mz;
+
+	if (!isnan(s.temperature_c)) {
+		device->temperature = s.temperature_c;
+	}
+
 	apply_calibration(device, &gyroscope, &accelerometer, &magnetometer);
 	
 	if (device->offset) {
@@ -1139,7 +955,7 @@ device_imu_error_type device_imu_read(device_imu_type* device, int timeout) {
 #endif
 
 	if (device->ahrs) {
-		if (isnan(magnetometer.axis.x) || isnan(magnetometer.axis.x) || isnan(magnetometer.axis.x)) {
+		if (isnan(magnetometer.axis.x) || isnan(magnetometer.axis.y) || isnan(magnetometer.axis.z)) {
 			FusionAhrsUpdateNoMagnetometer((FusionAhrs*) device->ahrs, gyroscope, accelerometer, deltaTime);
 		} else {
 			/* The magnetometer seems to make results of sensor fusion generally worse. So it is not used currently. */
@@ -1148,16 +964,13 @@ device_imu_error_type device_imu_read(device_imu_type* device, int timeout) {
 		}
 
 		const device_imu_quat_type orientation = device_imu_get_orientation(device->ahrs);
-
-		// TODO: fix detection of this case; quat.x as a nan value is only a side-effect of some issue with ahrs or
-		//       the gyro/accel/magnet readings
 		if (isnan(orientation.x) || isnan(orientation.y) || isnan(orientation.z) || isnan(orientation.w)) {
 			device_imu_error("Invalid orientation reading");
 			return DEVICE_IMU_ERROR_INVALID_VALUE;
 		}
 	}
 	
-	device_imu_callback(device, timestamp, DEVICE_IMU_EVENT_UPDATE);
+	device_imu_callback(device, s.timestamp_ns, DEVICE_IMU_EVENT_UPDATE);
 	return DEVICE_IMU_ERROR_NO_ERROR;
 }
 
@@ -1339,17 +1152,15 @@ device_imu_error_type device_imu_close(device_imu_type* device) {
 		free(device->offset);
 	}
 
-	if (device->handle) {
-		if ((!send_payload_msg_signal(device, DEVICE_IMU_MSG_START_IMU_DATA, 0x0)) ||
-			(!recv_payload_msg(device, DEVICE_IMU_MSG_START_IMU_DATA, 0, NULL))) {
+	if (device->protocol) {
+		if (!device->protocol->stop_stream(device)) {
 			device_imu_error("Failed sending payload to stop imu data stream");
 		}
-
-		hid_close(device->handle);
+		
+		device->protocol->close(device);
 	}
-	
+    
 	memset(device, 0, sizeof(device_imu_type));
-	device_exit();
 
 	return DEVICE_IMU_ERROR_NO_ERROR;
 }

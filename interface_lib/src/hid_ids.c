@@ -23,9 +23,11 @@
 //
 
 #include "hid_ids.h"
+#include "imu_protocol.h"
 
 #ifndef __cplusplus
 #include <stdbool.h>
+#include <stddef.h>
 #endif
 
 #ifndef __cplusplus
@@ -39,28 +41,55 @@ const uint16_t xreal_product_ids[NUM_SUPPORTED_PRODUCTS] = {
     0x0424, // XREAL Air
     0x0428, // XREAL Air 2
     0x0432, // XREAL Air 2 Pro
-    0x0426  // XREAL Air 2 Ultra
+    0x0426, // XREAL Air 2 Ultra
+    0x0435, // XREAL One Pro
+    0x0436, // XREAL One Pro
+    0x0437, // XREAL One
+    0x0438  // XREAL One
 };
 
-const int xreal_imu_interface_ids[NUM_SUPPORTED_PRODUCTS] = {
-    3, // XREAL Air
-    3, // XREAL Air 2
-    3, // XREAL Air 2 Pro
-    2  // XREAL Air 2 Ultra
+const imu_protocol* xreal_imu_protocols[NUM_SUPPORTED_PRODUCTS] = {
+    &imu_protocol_hid,       // XREAL Air
+    &imu_protocol_hid,       // XREAL Air 2
+    &imu_protocol_hid,       // XREAL Air 2 Pro
+    &imu_protocol_hid,       // XREAL Air 2 Ultra
+    &imu_protocol_xreal_one, // XREAL One Pro
+    &imu_protocol_xreal_one, // XREAL One Pro
+    &imu_protocol_xreal_one, // XREAL One
+    &imu_protocol_xreal_one  // XREAL One
 };
 
-const int xreal_mcu_interface_ids[NUM_SUPPORTED_PRODUCTS] = {
+const int xreal_imu_hid_interface_ids[NUM_SUPPORTED_PRODUCTS] = {
+    3,  // XREAL Air
+    3,  // XREAL Air 2
+    3,  // XREAL Air 2 Pro
+    2,  // XREAL Air 2 Ultra
+    -1, // XREAL One Pro
+    -1, // XREAL One Pro
+    -1, // XREAL One
+    -1  // XREAL One
+};
+
+const int xreal_mcu_hid_interface_ids[NUM_SUPPORTED_PRODUCTS] = {
     4,  // XREAL Air
     4,  // XREAL Air 2
     4,  // XREAL Air 2 Pro
-    0   // XREAL Air 2 Ultra MCU
+    0,  // XREAL Air 2 Ultra MCU
+    -1, // XREAL One Pro
+    -1, // XREAL One Pro
+    -1, // XREAL One
+    -1  // XREAL One
 };
 
-const uint16_t xreal_imu_max_payload_sizes[NUM_SUPPORTED_PRODUCTS] = {
+const uint16_t xreal_imu_hid_max_payload_sizes[NUM_SUPPORTED_PRODUCTS] = {
     64, // XREAL Air
     64, // XREAL Air 2
     64, // XREAL Air 2 Pro
-    512 // XREAL Air 2 Ultra
+    512,// XREAL Air 2 Ultra
+    -1, // XREAL One Pro
+    -1, // XREAL One Pro
+    -1, // XREAL One
+    -1  // XREAL One
 };
 
 static int xreal_product_index(uint16_t product_id) {
@@ -77,11 +106,21 @@ bool is_xreal_product_id(uint16_t product_id) {
     return xreal_product_index(product_id) >= 0;
 }
 
+const imu_protocol* xreal_imu_protocol(uint16_t product_id) {
+    const int index = xreal_product_index(product_id);
+
+    if (index >= 0) {
+        return xreal_imu_protocols[index];
+    } else {
+        return NULL;
+    }
+}
+
 int xreal_imu_interface_id(uint16_t product_id) {
     const int index = xreal_product_index(product_id);
 
     if (index >= 0) {
-        return xreal_imu_interface_ids[index];
+        return xreal_imu_hid_interface_ids[index];
     } else {
         return -1;
     }
@@ -91,7 +130,7 @@ int xreal_mcu_interface_id(uint16_t product_id) {
     const int index = xreal_product_index(product_id);
 
     if (index >= 0) {
-        return xreal_mcu_interface_ids[index];
+        return xreal_mcu_hid_interface_ids[index];
     } else {
         return -1;
     }
@@ -101,7 +140,7 @@ uint16_t xreal_imu_max_payload_size(uint16_t product_id) {
     const int index = xreal_product_index(product_id);
 
     if (index >= 0) {
-        return xreal_imu_max_payload_sizes[index];
+        return xreal_imu_hid_max_payload_sizes[index];
     } else {
         return 0;
     }

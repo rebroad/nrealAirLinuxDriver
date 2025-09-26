@@ -4,3 +4,6 @@
 [submodule "interface_lib/modules/hidapi"]
 	path = interface_lib/modules/hidapi
 	url = https://github.com/libusb/hidapi.git
+[submodule "interface_lib/modules/xreal_one_driver"]
+	path = interface_lib/modules/xreal_one_driver
+	url = https://github.com/wheaney/xreal_one_driver.git

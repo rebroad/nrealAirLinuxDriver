@@ -3,7 +3,12 @@ project(xrealAirDebugCamera CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 
-find_package(OpenCV REQUIRED)
+# Only require the OpenCV components actually used to avoid pulling optional deps (viz/hdf)
+find_package(OpenCV QUIET COMPONENTS core imgproc highgui videoio calib3d)
+if(NOT OpenCV_FOUND)
+    message(WARNING "OpenCV components (core,imgproc,highgui,videoio,calib3d) not found; skipping xrealAirDebugCamera example")
+    return()
+endif()
 
 include_directories(
     ${OpenCV_INCLUDE_DIRS}

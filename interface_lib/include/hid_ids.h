@@ -33,7 +33,9 @@
 #include <cstdint>
 #endif
 
-#define NUM_SUPPORTED_PRODUCTS 4
+#include "imu_protocol.h"
+
+#define NUM_SUPPORTED_PRODUCTS 8
 
 #ifdef __cplusplus
 extern "C" {
@@ -44,6 +46,7 @@ extern const uint16_t xreal_product_ids [NUM_SUPPORTED_PRODUCTS];
 
 bool is_xreal_product_id(uint16_t product_id);
 
+const imu_protocol* xreal_imu_protocol(uint16_t product_id);
 int xreal_imu_interface_id(uint16_t product_id);
 int xreal_mcu_interface_id(uint16_t product_id);
 
