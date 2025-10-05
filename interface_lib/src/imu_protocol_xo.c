@@ -18,7 +18,7 @@ typedef struct {
     XrealOneHandle* h;
 } xo_ctx;
 
-static bool xo_open_impl(device_imu_type* device, struct hid_device_info* info) {
+static bool xo_open_impl(device_imu_type* device, const struct imu_hid_info* info) {
     if (!device) return false;
     device->handle = NULL;
 

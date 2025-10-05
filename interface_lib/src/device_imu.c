@@ -241,7 +241,13 @@ device_imu_error_type device_imu_open(device_imu_type* device, device_imu_event_
 	struct hid_device_info* it = info;
 	while (it) {
 		const imu_protocol* protocol = xreal_imu_protocol(it->product_id);
-		if (protocol && protocol->open(device, it)) {
+		// Convert to minimal info for protocol open
+		imu_hid_info mini = {
+			.product_id = it->product_id,
+			.interface_number = it->interface_number,
+			.path = it->path,
+		};
+		if (protocol && protocol->open(device, &mini)) {
 			device->product_id = it->product_id;
 			device->protocol = protocol;
 			break;

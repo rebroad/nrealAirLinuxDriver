@@ -9,7 +9,11 @@
 #include <cstdint>
 #endif
 
-#include <hidapi/hidapi.h>
+typedef struct imu_hid_info {
+    uint16_t product_id;
+    int interface_number;
+    const char* path;
+} imu_hid_info;
 
 #ifdef __cplusplus
 extern "C" {
@@ -28,7 +32,7 @@ typedef struct imu_sample {
 } imu_sample;
 
 typedef struct imu_protocol {
-    bool (*open)(struct device_imu_t* dev, struct hid_device_info* info);
+    bool (*open)(struct device_imu_t* dev, const struct imu_hid_info* info);
     void (*close)(struct device_imu_t* dev);
 
     bool (*start_stream)(struct device_imu_t* dev);

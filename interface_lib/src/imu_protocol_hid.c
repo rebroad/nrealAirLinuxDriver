@@ -26,7 +26,7 @@
 #define device_imu_error(msg) (0)
 #endif
 
-static bool hid_open_impl(device_imu_type* device, struct hid_device_info* info) {
+static bool hid_open_impl(device_imu_type* device, const struct imu_hid_info* info) {
     int iface = xreal_imu_interface_id(info->product_id);
     if (iface != -1 && info->interface_number == iface) {
         #ifndef NDEBUG
