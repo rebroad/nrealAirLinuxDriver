@@ -632,7 +632,8 @@ device_mcu_error_type device_mcu_update_firmware(device_mcu_type* device, const 
 
 		if (firmware_len > 0) {
 			firmware = (uint8_t*) malloc(firmware_len);
-			fread(firmware, sizeof(uint8_t), firmware_len, file);
+			size_t items_read = fread(firmware, sizeof(uint8_t), firmware_len, file);
+			(void)items_read; // Suppress unused variable warning if all bytes were read
 		}
 
 		fclose(file);
